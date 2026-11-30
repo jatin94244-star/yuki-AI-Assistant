@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YUKI // 3D Anime AI Companion OS</title>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "/vendor/three/build/three.module.js",
+      "three/addons/": "/vendor/three/examples/jsm/",
+      "@pixiv/three-vrm": "/vendor/three-vrm/lib/three-vrm.module.min.js"
+    }
+  }
+  </script>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="ambient-aurora" aria-hidden="true"></div>
+  <div class="ambient-grid" aria-hidden="true"></div>
+
+  <div class="hud-shell">
+    <header class="hud-header glass-surface">
+      <div class="brand">
+        <div class="brand-emblem">
+          <span class="emblem-ring"></span>
+        </div>
+        <div>
+          <h1>YUKI</h1>
+          <span class="subtitle">NEURAL 3D ANIME COMPANION OS</span>
+        </div>
+      </div>
+
+      <div class="status-pills" id="statusPills"></div>
+
+      <div class="header-actions">
+        <label class="toggle-chip" title="Speak Yuki replies aloud">
+          <input type="checkbox" id="autoSpeakToggle" checked />
+          <span>Voice Out</span>
+        </label>
+        <label class="toggle-chip" title="Continuously listen for 'Yuki' wake word">
+          <input type="checkbox" id="wakeWordToggle" />
+          <span>Wake Word</span>
+        </label>
+        <label class="toggle-chip" title="Eco performance mode reduces particles, resolution & caps 30fps">
+          <input type="checkbox" id="perfModeToggle" />
+          <span>Eco Mode</span>
+        </label>
+        <button class="btn-outline" id="clearChatBtn" title="Clear conversation history">Reset</button>
+        <button class="btn-primary" id="openSettingsBtn">Settings / Keys</button>
+      </div>
+    </header>
+
+    <main class="hud-main">
+      <!-- Left/Center 3D Anime Companion Stage & Neural Interaction Dock -->
+      <section class="panel companion-panel glass-surface">
+        <div class="companion-viewport" id="companionViewport">
+          <div id="companionStage" class="companion-stage" title="Click companion to greet"></div>
+
+          <div class="stage-overlay-top">
+            <div class="holo-tag">
+              <span class="pulse-dot"></span>
+              <span id="companionStateLabel">STANDBY</span>
+            </div>
+            <div class="stage-telemetry">
+              <span class="pill" id="companionEmotionBadge">MOOD · NEUTRAL</span>
+              <span class="pill" id="companionRendererBadge">WEBGL 3D</span>
+            </div>
+          </div>
+
+          <div class="stage-overlay-bottom">
+            <div class="voice-controls">
+              <button class="mic-btn" id="micBtn">
+                <span class="mic-dot"></span>
+                <span id="micBtnLabel">Speak to Yuki</span>
+              </button>
+              <button class="btn-outline glass-btn" id="recordFallbackBtn" title="Record audio clip directly for Gemini multimodal">
+                Audio Clip
+              </button>
+              <button class="btn-outline glass-btn" id="greetCompanionBtn" title="Wave & say hello to Yuki">
+                Hello
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="chat-dock">
+          <div class="quick-prompts">
+            <button class="chip" data-prompt="Hello Yuki! Give me a quick status check.">Greet</button>
+            <button class="chip" data-prompt="What is NVDA stock trading at right now?">NVDA Stock</button>
+            <button class="chip" data-prompt="Play synthwave coding music on YouTube">YouTube Music</button>
+            <button class="chip" data-prompt="What is on my calendar?">Agenda</button>
+            <button class="chip" data-prompt="Remember that I prefer concise tactical briefings.">Save Memory</button>
+          </div>
+
+          <div class="chat-feed" id="chatFeed"></div>
+
+          <form class="chat-input-bar" id="chatForm">
+            <input
+              type="text"
+              id="chatInput"
+              placeholder="Talk to Yuki (stocks, YouTube, stories, calendar, calls, memory)..."
+              autocomplete="off"
+            />
+            <button type="submit" class="btn-primary">Transmit</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- Right Floating Holographic Subsystems Panel -->
+      <section class="panel subsystems-panel glass-surface">
+        <nav class="tab-bar" id="tabBar">
+          <button class="tab active" data-tab="stocks"><span class="tab-dot"></span>Stocks</button>
+          <button class="tab" data-tab="youtube"><span class="tab-dot"></span>YouTube</button>
+          <button class="tab" data-tab="autopilot"><span class="tab-dot"></span>Auto-Pilot</button>
+          <button class="tab" data-tab="studio"><span class="tab-dot"></span>Studio / $</button>
+          <button class="tab" data-tab="calendar"><span class="tab-dot"></span>Calendar</button>
+          <button class="tab" data-tab="calls"><span class="tab-dot"></span>Calls</button>
+          <button class="tab" data-tab="memory"><span class="tab-dot"></span>Memory</button>
+        </nav>
+
+        <div class="tab-content active" id="tab-stocks">
+          <form class="inline-form" id="stockSearchForm">
+            <input type="text" id="stockSymbolInput" placeholder="Ticker or company (e.g. NVDA, AAPL, TSLA)" value="NVDA" />
+            <button type="submit" class="btn-primary">Quote</button>
+          </form>
+          <div id="stockCard" class="card empty-state">Enter a symbol or ask Yuki for a live market quote.</div>
+        </div>
+
+        <div class="tab-content" id="tab-youtube">
+          <form class="inline-form" id="ytSearchForm">
+            <input type="text" id="ytSearchInput" placeholder="Search YouTube videos..." />
+            <button type="submit" class="btn-primary">Search</button>
+          </form>
+          <div id="ytPlayerWrap" class="yt-player-wrap hidden">
+            <iframe
+              id="ytPlayerFrame"
+              title="Yuki YouTube Player"
+              allow="autoplay; encrypted-media; picture-in-picture"
+              allowfullscreen
+            ></iframe>
+          </div>
+          <div id="ytResults" class="list-stack"></div>
+        </div>
+
+        <div class="tab-content" id="tab-autopilot">
+          <form class="sub-card stack-form" id="autopilotForm">
+            <div class="item-row">
+              <strong style="font-size:0.86rem;">Autonomous YouTube Pipeline</strong>
+              <span class="pill" id="autopilotOauthPill">OAuth Check</span>
+            </div>
+            <div class="form-row">
+              <select id="apChannelInput" title="Select active YouTube channel profile"></select>
+              <select id="apVisualStyleInput">
+                <option value="cyber">Cyber / Tech Style</option>
+                <option value="manga">Manga Comic Panels</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <select id="apCategoryInput">
+                <option value="all">Top Trending (All)</option>
+                <option value="manga">Manga &amp; Manhwa (Faceless)</option>
+                <option value="anime">Anime Lore &amp; Theories</option>
+                <option value="ai">AI &amp; Automation</option>
+                <option value="tech">Tech &amp; Gadgets</option>
+                <option value="finance">Stocks &amp; Finance</option>
+                <option value="business">Business &amp; Money</option>
+                <option value="gaming">Gaming</option>
+                <option value="news">News</option>
+                <option value="entertainment">Entertainment</option>
+              </select>
+              <select id="apRegionInput">
+                <option value="IN">India (IN)</option>
+                <option value="US">USA (US)</option>
+                <option value="GB">UK (GB)</option>
+                <option value="CA">Canada (CA)</option>
+              </select>
+              <select id="apFormatInput">
+                <option value="shorts">Shorts (9:16)</option>
+                <option value="landscape">Video (16:9)</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <select id="apLanguageInput">
+                <option value="hi" selected>Hindi (हिंदी)</option>
+                <option value="hinglish">Hinglish (Hindi Voice + Roman Text)</option>
+                <option value="en">English</option>
+              </select>
+              <select id="apVoiceGenderInput">
+                <option value="male">Male Voice (Madhur / Guy)</option>
+                <option value="female">Female Voice (Swara / Aria)</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <input type="text" id="apTopicInput" placeholder="Optional custom topic / title (blank = auto-pick trending)" />
+              <select id="apPrivacyInput">
+                <option value="private">Private</option>
+                <option value="unlisted">Unlisted</option>
+                <option value="public">Public</option>
+              </select>
+            </div>
+            <details class="sub-card" style="padding:8px 10px;">
+              <summary style="cursor:pointer;font-size:0.84rem;font-weight:600;">+ Write Your Own Story / Custom Panels (Optional)</summary>
+              <div class="stack-form" style="margin-top:8px;">
+                <textarea id="apCustomStoryInput" rows="4" placeholder="Paste or write your own story here (Hindi, Hinglish, or English). Tip: Leave a blank line between paragraphs to make each paragraph a separate panel!"></textarea>
+                <div class="item-row" style="flex-wrap:wrap;gap:8px;">
+                  <label class="toggle-chip">
+                    <input type="checkbox" id="apExactStoryInput" />
+                    <span>Speak my exact words (split paragraphs as-is)</span>
+                  </label>
+                  <span id="apCustomImgCount" class="subtitle">0 custom panel images</span>
+                </div>
+                <div class="form-row">
+                  <input type="file" id="apCustomImagesFile" accept="image/*" multiple title="Optional: select manga panel images from PC" />
+                  <button type="button" class="btn-outline" id="apClearCustomImagesBtn" style="flex:0 0 auto;">Clear Images</button>
+                </div>
+                <input type="text" id="apCustomImageUrls" placeholder="Optional: image URLs comma-separated (blank = auto artwork)" />
+              </div>
+            </details>
+            <div class="item-row">
+              <label class="toggle-chip">
+                <input type="checkbox" id="apAutoPublishInput" />
+                <span>Auto-Publish to YouTube</span>
+              </label>
+              <div style="display:flex;gap:8px;">
+                <button type="button" class="btn-outline" id="scanTrendingBtn">Scan Trending</button>
+                <button type="submit" class="btn-primary" id="runAutopilotBtn">Create Video Now</button>
+              </div>
+            </div>
+            <div id="autopilotStatusText" class="subtitle"></div>
+          </form>
+
+          <form class="sub-card item-row" id="apScheduleForm">
+            <div style="display:flex;align-items:center;gap:8px;flex:1;">
+              <label class="toggle-chip">
+                <input type="checkbox" id="apScheduleEnabled" />
+                <span>Auto-Schedule</span>
+              </label>
+              <select id="apIntervalHours" style="max-width:130px;">
+                <option value="6">Every 6h</option>
+                <option value="12" selected>Every 12h</option>
+                <option value="24">Every 24h</option>
+              </select>
+            </div>
+            <button type="submit" class="btn-outline">Save Schedule</button>
+          </form>
+
+          <details class="sub-card">
+            <summary>+ Add / Manage Additional YouTube Channel (e.g. Second Manga Channel)</summary>
+            <form class="stack-form" id="newChannelForm" style="margin-top:8px;">
+              <div class="form-row">
+                <input type="text" id="newChanName" placeholder="Channel Name (e.g. Dark Manga Hindi)" required />
+                <select id="newChanCategory">
+                  <option value="manga">Manga &amp; Manhwa</option>
+                  <option value="anime">Anime Lore</option>
+                  <option value="ai">AI &amp; Tech</option>
+                  <option value="finance">Finance</option>
+                  <option value="all">Top Trending</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <select id="newChanStyle">
+                  <option value="manga">Manga Comic Panels</option>
+                  <option value="cyber">Cyber / Tech Style</option>
+                </select>
+                <select id="newChanLang">
+                  <option value="hi">Hindi (हिंदी)</option>
+                  <option value="hinglish">Hinglish</option>
+                  <option value="en">English</option>
+                </select>
+              </div>
+              <input type="password" id="newChanToken" placeholder="Optional separate YouTube OAuth Refresh Token for this channel" />
+              <button type="submit" class="btn-outline">Create Channel Profile</button>
+            </form>
+          </details>
+
+          <div id="trendingList" class="list-stack compact"></div>
+          <h4 class="section-label">Generated Videos &amp; Publish Queue</h4>
+          <div id="autopilotJobsList" class="list-stack"></div>
+        </div>
+
+        <div class="tab-content" id="tab-calendar">
+          <form class="stack-form" id="calendarForm">
+            <input type="text" id="calTitleInput" placeholder="Event title" required />
+            <div class="form-row">
+              <input type="datetime-local" id="calStartInput" required />
+              <input type="text" id="calLocationInput" placeholder="Location (optional)" />
+            </div>
+            <button type="submit" class="btn-primary">Schedule Event</button>
+          </form>
+          <div id="calendarList" class="list-stack"></div>
+        </div>
+
+        <div class="tab-content" id="tab-calls">
+          <form class="stack-form" id="callForm">
+            <div class="form-row">
+              <input type="text" id="callRecipientInput" placeholder="Contact name or +15551234567" required />
+              <button type="submit" class="btn-primary">Place Call</button>
+            </div>
+            <input type="text" id="callMessageInput" placeholder="Spoken message (optional, for Twilio)" />
+          </form>
+
+          <details class="sub-card">
+            <summary>Add / Update Contact</summary>
+            <form class="stack-form" id="contactForm">
+              <div class="form-row">
+                <input type="text" id="contactNameInput" placeholder="Name" required />
+                <input type="text" id="contactPhoneInput" placeholder="+15551234567" required />
+              </div>
+              <button type="submit" class="btn-outline">Save Contact</button>
+            </form>
+          </details>
+
+          <h4 class="section-label">Contacts</h4>
+          <div id="contactsList" class="list-stack compact"></div>
+          <h4 class="section-label">Recent Calls</h4>
+          <div id="callLogsList" class="list-stack compact"></div>
+        </div>
+
+        <div class="tab-content" id="tab-memory">
+          <form class="stack-form" id="memoryForm">
+            <div class="form-row">
+              <input type="text" id="memoryContentInput" placeholder="Add persistent memory..." required />
+              <select id="memoryCategoryInput">
+                <option value="general">General</option>
+                <option value="preference">Preference</option>
+                <option value="personal">Personal</option>
+                <option value="work">Work</option>
+                <option value="finance">Finance</option>
+              </select>
+            </div>
+            <button type="submit" class="btn-primary">Store Memory</button>
+          </form>
+          <div id="memoryList" class="list-stack"></div>
+        </div>
+
+        <div class="tab-content" id="tab-studio">
+          <form class="sub-card stack-form" id="personaForm">
+            <div class="item-row">
+              <strong style="font-size:0.86rem;">Yuki Mode &amp; Business Preset</strong>
+              <span class="pill" id="pipelineSummary">$0 pipeline</span>
+            </div>
+            <div class="form-row">
+              <select id="personaModeInput">
+                <option value="personal">Personal Yuki</option>
+                <option value="youtube_producer">YouTube Producer</option>
+                <option value="agency_receptionist">AI Receptionist (Client Demo)</option>
+              </select>
+              <input type="text" id="personaBusinessInput" placeholder="Business / Channel Name" />
+            </div>
+            <div class="form-row">
+              <input type="text" id="personaNicheInput" placeholder="YouTube Niche or Services" />
+              <input type="text" id="personaPriceInput" placeholder="Offer ($500 + $250/mo)" />
+            </div>
+            <button type="submit" class="btn-outline">Save Mode</button>
+          </form>
+
+          <details class="sub-card" open>
+            <summary>YouTube Package Linter &amp; ElevenLabs Voiceover Export</summary>
+            <form class="stack-form" id="lintPackageForm" style="margin-top:8px;">
+              <input type="text" id="pkgTitleInput" placeholder="Video title (<= 60 chars)" required />
+              <div class="form-row">
+                <input type="text" id="pkgThumbInput" placeholder="Thumbnail text (<= 4 words)" />
+                <button type="submit" class="btn-outline">Score Pair</button>
+              </div>
+              <div id="lintResult" class="subtitle"></div>
+            </form>
+            <div class="stack-form" style="margin-top:10px;">
+              <textarea id="voiceoverScriptInput" rows="3" placeholder="Paste YouTube script to export ElevenLabs MP3 voiceover..."></textarea>
+              <button type="button" class="btn-primary" id="downloadVoiceoverBtn">Download MP3 Voiceover</button>
+            </div>
+          </details>
+
+          <details class="sub-card" open>
+            <summary>Client Outreach &amp; Revenue Leads</summary>
+            <form class="stack-form" id="leadForm" style="margin-top:8px;">
+              <div class="form-row">
+                <input type="text" id="leadNameInput" placeholder="Prospect Name" required />
+                <input type="text" id="leadBusinessInput" placeholder="Business / Channel" />
+              </div>
+              <div class="form-row">
+                <input type="text" id="leadContactInput" placeholder="Phone / Email / IG" />
+                <input type="number" id="leadValueInput" placeholder="Value ($)" value="500" />
+              </div>
+              <button type="submit" class="btn-primary">Add Prospect</button>
+            </form>
+            <div id="leadsList" class="list-stack compact" style="margin-top:8px;"></div>
+          </details>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal-card glass-surface">
+      <div class="modal-header">
+        <h3>YUKI // System, Avatar &amp; API Configuration</h3>
+        <button class="btn-outline" id="closeSettingsBtn">Close</button>
+      </div>
+      <p class="modal-note">
+        Keys are saved locally to <code>.env</code> and applied immediately. Leave blank to keep existing values.
+      </p>
+
+      <div class="sub-card stack-form" style="margin-bottom:14px;">
+        <strong style="font-size:0.84rem;">3D Companion Avatar (Optional Custom .vrm Model)</strong>
+        <div class="form-row">
+          <input type="file" id="vrmFileInput" accept=".vrm,.glb" />
+          <button type="button" class="btn-outline" id="resetAvatarBtn">Use Built-in Anime Avatar</button>
+        </div>
+        <span class="subtitle" id="vrmStatusText">Active: Built-in Procedural 3D Anime Companion</span>
+      </div>
+
+      <form id="settingsForm" class="settings-grid">
+        <label>Gemini API Key <input type="password" name="GEMINI_API_KEY" placeholder="AIza..." /></label>
+        <label>Gemini Model <input type="text" name="GEMINI_MODEL" placeholder="gemini-3.8-flash" /></label>
+        <label>ElevenLabs API Key <input type="password" name="ELEVENLABS_API_KEY" placeholder="sk_..." /></label>
+        <label>ElevenLabs Voice ID <input type="text" name="ELEVENLABS_VOICE_ID" placeholder="JBFqnCBsd6RMkjVDRZzb" /></label>
+        <label>YouTube API Key (optional) <input type="password" name="YOUTUBE_API_KEY" placeholder="AIza..." /></label>
+        <label>Google Client ID (optional) <input type="text" name="GOOGLE_CLIENT_ID" /></label>
+        <label>Google Client Secret (optional) <input type="password" name="GOOGLE_CLIENT_SECRET" /></label>
+        <label>Google Refresh Token (optional) <input type="password" name="GOOGLE_REFRESH_TOKEN" /></label>
+        <label>Twilio Account SID (optional) <input type="text" name="TWILIO_ACCOUNT_SID" /></label>
+        <label>Twilio Auth Token (optional) <input type="password" name="TWILIO_AUTH_TOKEN" /></label>
+        <label>Twilio Phone Number (optional) <input type="text" name="TWILIO_PHONE_NUMBER" placeholder="+15550001234" /></label>
+        <label>Alpha Vantage Key (optional) <input type="password" name="ALPHAVANTAGE_API_KEY" /></label>
+        <div class="modal-footer">
+          <button type="submit" class="btn-primary">Save Configuration</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

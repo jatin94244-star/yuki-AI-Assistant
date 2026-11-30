@@ -1,0 +1,31 @@
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+
+# Database
+*.sqlite
+*.sqlite3
+*.db
+
+# Logs
+*.log
+logs/
+
+# Generated files
+dist/
+build/
+coverage/
+
+# Operating system
+.DS_Store
+Thumbs.db
+# Generated video files
+data/videos/
+
+# SQLite temporary files
+data/*.db-shm
+data/*.db-wal
