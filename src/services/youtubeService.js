@@ -1,3 +1,5 @@
+import { safeFetch } from '../utils/security.js';
+
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
@@ -31,7 +33,12 @@ export function createYoutubeService({ fetchImpl = fetch, getConfig = () => proc
     if (endIdx === -1) return [];
 
     const raw = html.slice(jsonStart, endIdx);
-    const data = JSON.parse(raw);
+    let data;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      return [];
+    }
 
     const sections =
       data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
@@ -65,7 +72,7 @@ export function createYoutubeService({ fetchImpl = fetch, getConfig = () => proc
     if (apiKey) {
       try {
         const apiUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=${limit}&q=${encodeURIComponent(safeQuery)}&key=${encodeURIComponent(apiKey)}`;
-        const res = await fetchImpl(apiUrl);
+        const res = await safeFetch(fetchImpl, apiUrl, {}, { timeoutMs: 10_000 });
         if (res.ok) {
           const json = await res.json();
           const items = (json.items || [])
@@ -86,13 +93,18 @@ export function createYoutubeService({ fetchImpl = fetch, getConfig = () => proc
     }
 
     const webUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(safeQuery)}`;
-    const webRes = await fetchImpl(webUrl, {
-      headers: {
-        'User-Agent': USER_AGENT,
-        'Accept-Language': 'en-US,en;q=0.9',
-        Cookie: 'SOCS=CAI',
+    const webRes = await safeFetch(
+      fetchImpl,
+      webUrl,
+      {
+        headers: {
+          'User-Agent': USER_AGENT,
+          'Accept-Language': 'en-US,en;q=0.9',
+          Cookie: 'SOCS=CAI',
+        },
       },
-    });
+      { timeoutMs: 12_000 },
+    );
     if (!webRes.ok) {
       throw new Error(`YouTube search failed with HTTP ${webRes.status}.`);
     }

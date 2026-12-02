@@ -1,10 +1,14 @@
+import { safeFetch } from '../utils/security.js';
+
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) UltronAssistant/1.0';
 
 /**
  * Real-time stock quote and market history service using Yahoo Finance
  * with optional Alpha Vantage fallback.
  */
-export function createStocksService({ fetchImpl = fetch, getConfig = () => process.env } = {}) {
+export function createStocksService({ fetchImpl = fetch, getConfig = () => process.env, cacheTtlMs = 30_000 } = {}) {
+  const quoteCache = new Map();
+
   async function resolveSymbol(query) {
     const cleaned = String(query || '').trim();
     if (!cleaned) throw new Error('Stock symbol or company name is required.');
@@ -15,7 +19,7 @@ export function createStocksService({ fetchImpl = fetch, getConfig = () => proce
     }
 
     const searchUrl = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(cleaned)}&quotesCount=3&newsCount=0`;
-    const res = await fetchImpl(searchUrl, { headers: { 'User-Agent': USER_AGENT } });
+    const res = await safeFetch(fetchImpl, searchUrl, { headers: { 'User-Agent': USER_AGENT } }, { timeoutMs: 10_000 });
     if (!res.ok) {
       return cleaned.toUpperCase();
     }
@@ -26,8 +30,14 @@ export function createStocksService({ fetchImpl = fetch, getConfig = () => proce
 
   async function getQuote(symbolOrName, range = '5d', interval = '1d') {
     const symbol = await resolveSymbol(symbolOrName);
+    const cacheKey = `${symbol}:${range}:${interval}`;
+    const cached = quoteCache.get(cacheKey);
+    if (cached && Date.now() < cached.expiresAt) {
+      return { ...cached.data, cached: true };
+    }
+
     const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${encodeURIComponent(range)}&interval=${encodeURIComponent(interval)}`;
-    const res = await fetchImpl(url, { headers: { 'User-Agent': USER_AGENT } });
+    const res = await safeFetch(fetchImpl, url, { headers: { 'User-Agent': USER_AGENT } }, { timeoutMs: 10_000 });
 
     if (res.ok) {
       const json = await res.json();
@@ -48,7 +58,7 @@ export function createStocksService({ fetchImpl = fetch, getConfig = () => proce
           }))
           .filter((pt) => pt.close !== null);
 
-        return {
+        const payload = {
           symbol: meta.symbol || symbol,
           name: meta.shortName || meta.longName || symbol,
           currency: meta.currency || 'USD',
@@ -63,6 +73,9 @@ export function createStocksService({ fetchImpl = fetch, getConfig = () => proce
           history,
           provider: 'yahoo-finance',
         };
+        if (quoteCache.size > 200) quoteCache.clear();
+        quoteCache.set(cacheKey, { data: payload, expiresAt: Date.now() + cacheTtlMs });
+        return payload;
       }
     }
 
@@ -70,7 +83,7 @@ export function createStocksService({ fetchImpl = fetch, getConfig = () => proce
     const apiKey = getConfig().ALPHAVANTAGE_API_KEY;
     if (apiKey) {
       const avUrl = `https://www.alphavantage.co/query?function=GLOBAL_QUOTE&symbol=${encodeURIComponent(symbol)}&apikey=${encodeURIComponent(apiKey)}`;
-      const avRes = await fetchImpl(avUrl);
+      const avRes = await safeFetch(fetchImpl, avUrl, {}, { timeoutMs: 10_000 });
       if (avRes.ok) {
         const avJson = await avRes.json();
         const q = avJson?.['Global Quote'];

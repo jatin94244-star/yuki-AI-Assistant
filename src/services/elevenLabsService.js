@@ -1,3 +1,5 @@
+import { safeFetch } from '../utils/security.js';
+
 const DEFAULT_VOICE_ID = 'JBFqnCBsd6RMkjVDRZzb'; // George (premade deep male voice)
 const DEFAULT_MODEL_ID = 'eleven_flash_v2_5';
 const PREFERRED_FREE_NAMES = ['george', 'brian', 'daniel', 'liam', 'adam', 'bill', 'charlie'];
@@ -20,24 +22,29 @@ export function createElevenLabsService({ fetchImpl = fetch, getConfig = () => p
 
   async function requestTts({ apiKey, voiceId, modelId, text }) {
     const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`;
-    return fetchImpl(url, {
-      method: 'POST',
-      headers: {
-        'xi-api-key': apiKey,
-        'Content-Type': 'application/json',
-        Accept: 'audio/mpeg',
-      },
-      body: JSON.stringify({
-        text,
-        model_id: modelId,
-        voice_settings: {
-          stability: 0.48,
-          similarity_boost: 0.82,
-          style: 0.35,
-          use_speaker_boost: true,
+    return safeFetch(
+      fetchImpl,
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'xi-api-key': apiKey,
+          'Content-Type': 'application/json',
+          Accept: 'audio/mpeg',
         },
-      }),
-    });
+        body: JSON.stringify({
+          text,
+          model_id: modelId,
+          voice_settings: {
+            stability: 0.48,
+            similarity_boost: 0.82,
+            style: 0.35,
+            use_speaker_boost: true,
+          },
+        }),
+      },
+      { timeoutMs: 20_000 },
+    );
   }
 
   async function pickAllowedAccountVoice(excludedVoiceId) {
@@ -117,9 +124,12 @@ export function createElevenLabsService({ fetchImpl = fetch, getConfig = () => p
     if (!cfg.ELEVENLABS_API_KEY) {
       return { configured: false, voices: [] };
     }
-    const res = await fetchImpl('https://api.elevenlabs.io/v1/voices', {
-      headers: { 'xi-api-key': cfg.ELEVENLABS_API_KEY },
-    });
+    const res = await safeFetch(
+      fetchImpl,
+      'https://api.elevenlabs.io/v1/voices',
+      { headers: { 'xi-api-key': cfg.ELEVENLABS_API_KEY } },
+      { timeoutMs: 12_000 },
+    );
     if (!res.ok) {
       throw new Error(`Failed to fetch ElevenLabs voices (${res.status}).`);
     }

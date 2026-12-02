@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import ffmpegStaticPath from 'ffmpeg-static';
 import { Resvg } from '@resvg/resvg-js';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
+import { safeFetch } from '../utils/security.js';
 
 const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -668,13 +669,14 @@ export function createVideoRendererService({
         continue;
       }
       try {
-        const res = await fetchImpl(clean);
+        const res = await safeFetch(fetchImpl, clean, {}, { timeoutMs: 12_000 });
         if (!res.ok) continue;
         const buf = Buffer.from(await res.arrayBuffer());
         const mime = res.headers?.get?.('content-type') || 'image/jpeg';
+        if (!mime.toLowerCase().startsWith('image/')) continue;
         out.push(`data:${mime};base64,${buf.toString('base64')}`);
-      } catch {
-        // Ignore individual image fetch failure
+      } catch (err) {
+        console.warn('[VideoRenderer] Skipped unsafe/unreachable background URL:', err.message);
       }
     }
     return out;
@@ -698,7 +700,11 @@ export function createVideoRendererService({
       args.splice(6, 0, '--default-background-color=00000000');
     }
     args.push(fileUrl);
-    await execFileImpl(browserPath, args);
+    try {
+      await execFileImpl(browserPath, args);
+    } finally {
+      fs.rmSync(htmlPath, { force: true });
+    }
   }
 
   async function renderVisualAssets({

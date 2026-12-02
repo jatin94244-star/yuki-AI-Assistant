@@ -1,4 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
+import { safeFetch } from '../utils/security.js';
 
 const CATEGORY_CONFIG = {
   all: { youtubeCategoryId: '', searchQuery: 'trending tech ai finance viral today' },
@@ -23,6 +24,7 @@ export function createTrendingService({
   fetchImpl = fetch,
   getConfig = () => process.env,
   createGeminiClient = (apiKey) => new GoogleGenAI({ apiKey }),
+  requestTimeoutMs = 35_000,
 }) {
   async function discoverMangaTrends({ category = 'manga', customTopic = '', maxResults = 8 } = {}) {
     const mediaType = category === 'anime' ? 'ANIME' : 'MANGA';
@@ -61,14 +63,19 @@ export function createTrendingService({
         }`;
 
     try {
-      const res = await fetchImpl('https://graphql.anilist.co', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({
-          query: gql,
-          variables: { type: mediaType, perPage: maxResults, ...(customTopic ? { search: customTopic } : {}) },
-        }),
-      });
+      const res = await safeFetch(
+        fetchImpl,
+        'https://graphql.anilist.co',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({
+            query: gql,
+            variables: { type: mediaType, perPage: maxResults, ...(customTopic ? { search: customTopic } : {}) },
+          }),
+        },
+        { timeoutMs: 12_000 },
+      );
       if (res.ok) {
         const json = await res.json();
         const items = json?.data?.Page?.media || [];
@@ -158,7 +165,7 @@ export function createTrendingService({
           qs.set('videoCategoryId', catCfg.youtubeCategoryId);
         }
 
-        const res = await fetchImpl(`https://www.googleapis.com/youtube/v3/videos?${qs}`);
+        const res = await safeFetch(fetchImpl, `https://www.googleapis.com/youtube/v3/videos?${qs}`, {}, { timeoutMs: 12_000 });
         if (res.ok) {
           const json = await res.json();
           const videos = (json.items || []).map((item) => ({
@@ -324,12 +331,24 @@ export function createTrendingService({
 
     for (const candidate of candidates) {
       for (let attempt = 0; attempt < 2; attempt++) {
+        const ac = new AbortController();
+        let timerId;
         try {
-          const res = await ai.models.generateContent({
-            model: candidate,
-            contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            config: { temperature: 0.72, responseMimeType: 'application/json' },
-          });
+          const res = await Promise.race([
+            ai.models.generateContent({
+              model: candidate,
+              contents: [{ role: 'user', parts: [{ text: prompt }] }],
+              config: { temperature: 0.72, responseMimeType: 'application/json', abortSignal: ac.signal },
+            }),
+            new Promise((_, reject) => {
+              timerId = setTimeout(() => {
+                ac.abort();
+                const err = new Error('Gemini planning request timed out.');
+                err.code = 'ETIMEDOUT';
+                reject(err);
+              }, requestTimeoutMs);
+            }),
+          ]);
           const raw = String(res.text || '').trim().replace(/^```json\s*/i, '').replace(/```$/, '');
           const parsed = JSON.parse(raw);
           if (parsed && typeof parsed === 'object') {
@@ -338,18 +357,26 @@ export function createTrendingService({
           }
           break;
         } catch (err) {
-          const rawMsg = String(err?.cause?.code || err?.cause?.message || err?.message || '');
-          const isBusy = rawMsg.includes('503') || rawMsg.includes('UNAVAILABLE') || rawMsg.toLowerCase().includes('fetch failed');
+          const rawMsg = String(err?.cause?.code || err?.code || err?.cause?.message || err?.message || '');
+          const lower = rawMsg.toLowerCase();
+          const isTimeout = err?.code === 'ETIMEDOUT' || lower.includes('timed out') || lower.includes('timeout');
+          const isBusy =
+            isTimeout ||
+            rawMsg.includes('503') ||
+            rawMsg.includes('UNAVAILABLE') ||
+            lower.includes('fetch failed');
           console.warn(
             isBusy
-              ? `[Trending] ${candidate} busy/unavailable, trying fallback...`
+              ? `[Trending] ${candidate} ${isTimeout ? 'timed out' : 'busy/unavailable'}, trying fallback...`
               : `[Trending] ${candidate} failed: ${rawMsg.slice(0, 140)}`,
           );
-          if (attempt === 0 && rawMsg.toLowerCase().includes('fetch failed')) {
+          if (!isTimeout && attempt === 0 && lower.includes('fetch failed')) {
             await new Promise((r) => setTimeout(r, 500));
             continue;
           }
           break;
+        } finally {
+          clearTimeout(timerId);
         }
       }
     }

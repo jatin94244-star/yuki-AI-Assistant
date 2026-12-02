@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const ALLOWED_KEYS = [
+  'API_ACCESS_TOKEN',
   'GEMINI_API_KEY',
   'GEMINI_MODEL',
   'ELEVENLABS_API_KEY',
@@ -15,13 +16,17 @@ const ALLOWED_KEYS = [
   'TWILIO_ACCOUNT_SID',
   'TWILIO_AUTH_TOKEN',
   'TWILIO_PHONE_NUMBER',
+  'TWILIO_WEBHOOK_URL',
   'ALPHAVANTAGE_API_KEY',
 ];
 
-export function createConfigManager(envPath = path.resolve(process.cwd(), '.env')) {
+export function createConfigManager(envPath = path.resolve(process.cwd(), '.env'), { getEnv = () => process.env } = {}) {
   function getStatus() {
-    const env = process.env;
+    const env = getEnv();
     return {
+      security: {
+        authEnabled: Boolean(env.API_ACCESS_TOKEN),
+      },
       gemini: {
         configured: Boolean(env.GEMINI_API_KEY),
         model: env.GEMINI_MODEL || 'gemini-3.8-flash',

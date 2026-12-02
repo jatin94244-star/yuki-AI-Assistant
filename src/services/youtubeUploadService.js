@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import { Readable } from 'node:stream';
+import { safeFetch } from '../utils/security.js';
 
 /**
  * Official YouTube Data API v3 resumable uploader using Google OAuth 2.0.
@@ -25,11 +27,16 @@ export function createYoutubeUploadService({ fetchImpl = fetch, getConfig = () =
       grant_type: 'refresh_token',
     });
 
-    const res = await fetchImpl('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString(),
-    });
+    const res = await safeFetch(
+      fetchImpl,
+      'https://oauth2.googleapis.com/token',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+      },
+      { timeoutMs: 15_000 },
+    );
 
     const data = await res.json();
     if (!res.ok || !data.access_token) {
@@ -55,11 +62,11 @@ export function createYoutubeUploadService({ fetchImpl = fetch, getConfig = () =
     const allowedPrivacy = ['private', 'unlisted', 'public'];
     const safePrivacy = allowedPrivacy.includes(privacyStatus) ? privacyStatus : 'private';
     const token = await getAccessToken(refreshToken);
-    const videoBuffer = fs.readFileSync(filePath);
+    const fileSize = fs.statSync(filePath).size;
 
     const metadata = {
       snippet: {
-        title: String(title || 'Ultron Automated Video').slice(0, 100),
+        title: String(title || 'Automated Video').slice(0, 100),
         description: String(description || ''),
         tags: Array.isArray(tags) ? tags.slice(0, 15) : [],
         categoryId: String(categoryId || '28'),
@@ -70,18 +77,20 @@ export function createYoutubeUploadService({ fetchImpl = fetch, getConfig = () =
       },
     };
 
-    const initRes = await fetchImpl(
+    const initRes = await safeFetch(
+      fetchImpl,
       'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status',
       {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json; charset=UTF-8',
-          'X-Upload-Content-Length': String(videoBuffer.length),
+          'X-Upload-Content-Length': String(fileSize),
           'X-Upload-Content-Type': 'video/mp4',
         },
         body: JSON.stringify(metadata),
       },
+      { timeoutMs: 20_000 },
     );
 
     if (!initRes.ok) {
@@ -94,14 +103,23 @@ export function createYoutubeUploadService({ fetchImpl = fetch, getConfig = () =
       throw new Error('YouTube did not return a resumable upload Location header.');
     }
 
-    const putRes = await fetchImpl(uploadUrl, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'video/mp4',
-        'Content-Length': String(videoBuffer.length),
+    // Stream video from disk when using real fetch to avoid loading large MP4s into heap RAM
+    const useStream = fetchImpl === fetch;
+    const uploadBody = useStream ? Readable.toWeb(fs.createReadStream(filePath)) : fs.readFileSync(filePath);
+    const putRes = await safeFetch(
+      fetchImpl,
+      uploadUrl,
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'video/mp4',
+          'Content-Length': String(fileSize),
+        },
+        body: uploadBody,
+        ...(useStream ? { duplex: 'half' } : {}),
       },
-      body: videoBuffer,
-    });
+      { timeoutMs: 300_000 },
+    );
 
     const uploaded = await putRes.json().catch(() => ({}));
     if (!putRes.ok || !uploaded.id) {
@@ -113,7 +131,8 @@ export function createYoutubeUploadService({ fetchImpl = fetch, getConfig = () =
     if (thumbnailPath && fs.existsSync(thumbnailPath)) {
       try {
         const thumbBuf = fs.readFileSync(thumbnailPath);
-        const thumbRes = await fetchImpl(
+        const thumbRes = await safeFetch(
+          fetchImpl,
           `https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${encodeURIComponent(uploaded.id)}`,
           {
             method: 'POST',
@@ -123,6 +142,7 @@ export function createYoutubeUploadService({ fetchImpl = fetch, getConfig = () =
             },
             body: thumbBuf,
           },
+          { timeoutMs: 20_000 },
         );
         thumbnailUploaded = thumbRes.ok;
       } catch {

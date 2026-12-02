@@ -1,3 +1,5 @@
+import { safeFetch } from '../utils/security.js';
+
 /**
  * Calendar service backed by local SQLite storage with optional Google Calendar OAuth sync.
  */
@@ -32,11 +34,16 @@ export function createCalendarService(db, { fetchImpl = fetch, getConfig = () =>
       refresh_token: cfg.GOOGLE_REFRESH_TOKEN,
       grant_type: 'refresh_token',
     });
-    const res = await fetchImpl('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: params.toString(),
-    });
+    const res = await safeFetch(
+      fetchImpl,
+      'https://oauth2.googleapis.com/token',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: params.toString(),
+      },
+      { timeoutMs: 12_000 },
+    );
     if (!res.ok) {
       throw new Error(`Google OAuth token refresh failed (${res.status}).`);
     }
@@ -61,9 +68,12 @@ export function createCalendarService(db, { fetchImpl = fetch, getConfig = () =>
         });
         if (to) qs.set('timeMax', to);
 
-        const res = await fetchImpl(`https://www.googleapis.com/calendar/v3/calendars/${calId}/events?${qs}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
+        const res = await safeFetch(
+          fetchImpl,
+          `https://www.googleapis.com/calendar/v3/calendars/${calId}/events?${qs}`,
+          { headers: { Authorization: `Bearer ${token}` } },
+          { timeoutMs: 12_000 },
+        );
         if (res.ok) {
           const json = await res.json();
           const googleEvents = (json.items || []).map((item) => ({
@@ -114,9 +124,17 @@ export function createCalendarService(db, { fetchImpl = fetch, getConfig = () =>
       throw new Error(`Invalid startTime "${startTime}". Use ISO 8601 format.`);
     }
     const isoStart = parsedStart.toISOString();
-    const isoEnd = endTime
-      ? new Date(endTime).toISOString()
-      : new Date(parsedStart.getTime() + 60 * 60 * 1000).toISOString();
+    let isoEnd = new Date(parsedStart.getTime() + 60 * 60 * 1000).toISOString();
+    if (endTime) {
+      const parsedEnd = new Date(endTime);
+      if (Number.isNaN(parsedEnd.getTime())) {
+        throw new Error(`Invalid endTime "${endTime}". Use ISO 8601 format.`);
+      }
+      if (parsedEnd.getTime() < parsedStart.getTime()) {
+        throw new Error('Event endTime cannot be earlier than startTime.');
+      }
+      isoEnd = parsedEnd.toISOString();
+    }
 
     let externalId = '';
     let source = 'local';
@@ -125,20 +143,25 @@ export function createCalendarService(db, { fetchImpl = fetch, getConfig = () =>
       try {
         const token = await getGoogleAccessToken();
         const calId = encodeURIComponent(getConfig().GOOGLE_CALENDAR_ID || 'primary');
-        const res = await fetchImpl(`https://www.googleapis.com/calendar/v3/calendars/${calId}/events`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
+        const res = await safeFetch(
+          fetchImpl,
+          `https://www.googleapis.com/calendar/v3/calendars/${calId}/events`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              summary: cleanTitle,
+              description,
+              location,
+              start: { dateTime: isoStart },
+              end: { dateTime: isoEnd },
+            }),
           },
-          body: JSON.stringify({
-            summary: cleanTitle,
-            description,
-            location,
-            start: { dateTime: isoStart },
-            end: { dateTime: isoEnd },
-          }),
-        });
+          { timeoutMs: 12_000 },
+        );
         if (res.ok) {
           const created = await res.json();
           externalId = created.id || '';

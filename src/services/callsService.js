@@ -1,3 +1,5 @@
+import { safeFetch } from '../utils/security.js';
+
 function escapeXml(str) {
   return String(str || '')
     .replaceAll('&', '&amp;')
@@ -108,14 +110,19 @@ export function createCallsService(db, { fetchImpl = fetch, getConfig = () => pr
       });
 
       const authHeader = 'Basic ' + Buffer.from(`${sid}:${token}`).toString('base64');
-      const res = await fetchImpl(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Calls.json`, {
-        method: 'POST',
-        headers: {
-          Authorization: authHeader,
-          'Content-Type': 'application/x-www-form-urlencoded',
+      const res = await safeFetch(
+        fetchImpl,
+        `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Calls.json`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: authHeader,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: body.toString(),
         },
-        body: body.toString(),
-      });
+        { timeoutMs: 15_000 },
+      );
 
       const json = await res.json();
       if (!res.ok) {

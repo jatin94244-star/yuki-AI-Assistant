@@ -146,10 +146,49 @@ document.getElementById('tabBar').addEventListener('click', (e) => {
 });
 
 async function api(url, opts = {}) {
-  const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
-    ...opts,
-  });
+  const { timeoutMs = 120_000, signal: callerSignal, ...fetchOpts } = opts;
+  const controller = new AbortController();
+  let timedOut = false;
+  const onCallerAbort = () => controller.abort();
+  if (callerSignal) {
+    if (callerSignal.aborted) controller.abort();
+    else callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  const timerId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  let res;
+  try {
+    res = await fetch(url, {
+      ...fetchOpts,
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json', ...(fetchOpts.headers || {}) },
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new Error('API request timed out before the server responded. Please retry.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timerId);
+    if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);
+  }
+
+  if (res.status === 401 && url !== '/api/auth/login') {
+    const token = window.prompt('YUKI Security: Enter API_ACCESS_TOKEN to unlock owner session:');
+    if (token) {
+      const loginRes = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+      });
+      if (loginRes.ok) {
+        return api(url, opts);
+      }
+    }
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
@@ -203,16 +242,38 @@ async function loadHistory() {
   }
 }
 
+let speechTurnId = 0;
+let activeChatAbort = null;
+let cachedVoices = window.speechSynthesis?.getVoices?.() || [];
+if ('speechSynthesis' in window && window.speechSynthesis.addEventListener) {
+  window.speechSynthesis.addEventListener('voiceschanged', () => {
+    cachedVoices = window.speechSynthesis.getVoices();
+  });
+}
+
+function stopActiveSpeech() {
+  speechTurnId += 1;
+  if (currentAudio) {
+    try {
+      currentAudio.pause();
+      currentAudio.src = '';
+    } catch {
+      // Ignore audio stop errors
+    }
+    currentAudio = null;
+  }
+  window.speechSynthesis?.cancel();
+  companion.stopSpeech();
+}
+
 async function speakText(text, postEmotion = 'happy') {
+  stopActiveSpeech();
+  const myTurn = speechTurnId;
+
   if (!els.autoSpeakToggle.checked || !text) {
     companion.setEmotion(postEmotion, 3000);
     return;
   }
-  if (currentAudio) {
-    currentAudio.pause();
-    currentAudio = null;
-  }
-  window.speechSynthesis?.cancel();
 
   try {
     if (statusCache?.elevenlabs?.configured) {
@@ -221,8 +282,10 @@ async function speakText(text, postEmotion = 'happy') {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text }),
       });
+      if (myTurn !== speechTurnId) return;
       if (!res.ok) throw new Error('ElevenLabs unavailable');
       const blob = await res.blob();
+      if (myTurn !== speechTurnId) return;
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
       currentAudio = audio;
@@ -230,7 +293,8 @@ async function speakText(text, postEmotion = 'happy') {
       await new Promise((resolve) => {
         const cleanup = () => {
           URL.revokeObjectURL(url);
-          doneLipSync();
+          if (currentAudio === audio) currentAudio = null;
+          if (myTurn === speechTurnId) doneLipSync();
           resolve();
         };
         audio.onended = cleanup;
@@ -240,27 +304,27 @@ async function speakText(text, postEmotion = 'happy') {
       return;
     }
   } catch (err) {
+    if (myTurn !== speechTurnId) return;
     console.warn('Falling back to browser speech synthesis:', err.message);
   }
 
   // Browser Web Speech Synthesis fallback with rhythmic syllable lip-sync
+  if (myTurn !== speechTurnId) return;
   if ('speechSynthesis' in window) {
     const doneLipSync = companion.startSyntheticSpeech(text, postEmotion);
     await new Promise((resolve) => {
       const utter = new SpeechSynthesisUtterance(text);
-      const voices = window.speechSynthesis.getVoices?.() || [];
+      const voices = cachedVoices.length ? cachedVoices : (window.speechSynthesis.getVoices?.() || []);
       const femaleVoice = voices.find((v) => /aria|zira|swara|jenny|samantha|neerja|female/i.test(v.name));
       if (femaleVoice) utter.voice = femaleVoice;
       utter.rate = 0.98;
       utter.pitch = 1.12;
-      utter.onend = () => {
-        doneLipSync();
+      const done = () => {
+        if (myTurn === speechTurnId) doneLipSync();
         resolve();
       };
-      utter.onerror = () => {
-        doneLipSync();
-        resolve();
-      };
+      utter.onend = done;
+      utter.onerror = done;
       window.speechSynthesis.speak(utter);
     });
   } else {
@@ -269,6 +333,11 @@ async function speakText(text, postEmotion = 'happy') {
 }
 
 async function sendToBrain({ text = '', audioBase64 = '', audioMimeType = '' }) {
+  stopActiveSpeech();
+  if (activeChatAbort) activeChatAbort.abort();
+  const controller = new AbortController();
+  activeChatAbort = controller;
+
   if (text) {
     appendMessage('user', text);
     companion.reactToUserInput(text);
@@ -279,6 +348,7 @@ async function sendToBrain({ text = '', audioBase64 = '', audioMimeType = '' }) 
   try {
     const res = await api('/api/brain/chat', {
       method: 'POST',
+      signal: controller.signal,
       body: JSON.stringify({ text, audioBase64, audioMimeType }),
     });
 
@@ -291,8 +361,11 @@ async function sendToBrain({ text = '', audioBase64 = '', audioMimeType = '' }) 
     const postEmotion = companion.reactToReply(res.reply, res.toolCalls || [], willSpeak);
     await speakText(res.reply, postEmotion);
   } catch (err) {
+    if (err.name === 'AbortError') return;
     appendMessage('assistant', `Subsystem error: ${err.message}`);
     companion.setEmotion('sad', 4000);
+  } finally {
+    if (activeChatAbort === controller) activeChatAbort = null;
   }
 }
 
@@ -602,6 +675,7 @@ document.querySelectorAll('.quick-prompts .chip').forEach((chip) => {
 });
 
 els.clearChatBtn.addEventListener('click', async () => {
+  stopActiveSpeech();
   await api('/api/brain/history', { method: 'DELETE' });
   loadHistory();
 });
@@ -610,6 +684,7 @@ els.clearChatBtn.addEventListener('click', async () => {
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 
 function startSpeechRecognition(continuousWakeMode = false) {
+  stopActiveSpeech();
   if (!SpeechRec) {
     alert('Web Speech Recognition is unavailable in this browser. Use "Audio Clip" to send voice directly to Gemini.');
     return;
@@ -977,28 +1052,46 @@ async function loadAutoPilot() {
       }
       <div class="item-row">
         ${
-          job.youtube_url
-            ? `<a href="${esc(job.youtube_url)}" target="_blank" rel="noopener" style="color:#86efac;">Published on YouTube ↗</a>`
-            : `<button class="btn-primary" data-pub-job="${esc(job.id)}">Upload &amp; Publish to YouTube</button>`
+          job.status === 'queued' || job.status === 'rendering'
+            ? `<button class="btn-outline" data-cancel-job="${esc(job.id)}">Cancel Job</button>`
+            : job.youtube_url
+              ? `<a href="${esc(job.youtube_url)}" target="_blank" rel="noopener" style="color:#86efac;">Published on YouTube ↗</a>`
+              : `<button class="btn-primary" data-pub-job="${esc(job.id)}">Upload &amp; Publish to YouTube</button>`
         }
-        ${job.hasVideo ? `<a href="${esc(job.videoStreamUrl)}" download="ultron-video-${esc(job.id)}.mp4" class="btn-outline" style="text-decoration:none;">Download MP4</a>` : ''}
+        ${job.hasVideo ? `<a href="${esc(job.videoStreamUrl)}" download="yuki-video-${esc(job.id)}.mp4" class="btn-outline" style="text-decoration:none;">Download MP4</a>` : ''}
       </div>
       ${job.error_message ? `<div class="subtitle neg">${esc(job.error_message)}</div>` : ''}
     `;
 
-    div.querySelector('[data-del-job]')?.addEventListener('click', async () => {
-      await api(`/api/autopilot/jobs/${job.id}`, { method: 'DELETE' });
+    div.querySelector('[data-cancel-job]')?.addEventListener('click', async () => {
+      await api(`/api/autopilot/jobs/${job.id}/cancel`, { method: 'POST' });
       loadAutoPilot();
     });
 
+    div.querySelector('[data-del-job]')?.addEventListener('click', async () => {
+      try {
+        await api(`/api/autopilot/jobs/${job.id}`, { method: 'DELETE' });
+        loadAutoPilot();
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+
     div.querySelector('[data-pub-job]')?.addEventListener('click', async (e) => {
+      const privacyStatus = document.getElementById('apPrivacyInput').value;
+      const confirmed =
+        privacyStatus !== 'public' ||
+        window.confirm(`Publish "${job.title}" publicly to YouTube right now?`);
+      if (!confirmed) return;
+
       const btn = e.target;
       btn.disabled = true;
       btn.textContent = 'Uploading...';
       try {
         await api(`/api/autopilot/jobs/${job.id}/publish`, {
           method: 'POST',
-          body: JSON.stringify({ privacyStatus: document.getElementById('apPrivacyInput').value }),
+          timeoutMs: 600_000,
+          body: JSON.stringify({ privacyStatus, confirmed }),
         });
         await loadAutoPilot();
       } catch (err) {
@@ -1078,6 +1171,13 @@ document.getElementById('autopilotForm').addEventListener('submit', async (e) =>
     .filter(Boolean);
   const customImages = [...customPanelDataUrls, ...urlImages].slice(0, 8);
 
+  const privacyStatus = document.getElementById('apPrivacyInput').value;
+  const autoPublish = document.getElementById('apAutoPublishInput').checked;
+  const confirmed =
+    !(autoPublish && privacyStatus === 'public') ||
+    window.confirm('Auto-Publish with Public visibility is enabled. Confirm publishing this video publicly when finished?');
+  if (!confirmed) return;
+
   runBtn.disabled = true;
   runBtn.textContent = 'Rendering...';
   companion.setEmotion('thinking');
@@ -1087,6 +1187,7 @@ document.getElementById('autopilotForm').addEventListener('submit', async (e) =>
   try {
     const res = await api('/api/autopilot/run', {
       method: 'POST',
+      timeoutMs: 600_000,
       body: JSON.stringify({
         channelId: Number(document.getElementById('apChannelInput').value || 1),
         category: document.getElementById('apCategoryInput').value,
@@ -1099,8 +1200,9 @@ document.getElementById('autopilotForm').addEventListener('submit', async (e) =>
         customStory,
         exactStory,
         customImages,
-        privacyStatus: document.getElementById('apPrivacyInput').value,
-        autoPublish: document.getElementById('apAutoPublishInput').checked,
+        privacyStatus,
+        autoPublish,
+        confirmed,
       }),
     });
     statusEl.textContent = `Created "${res.job.title}" (${res.job.status}).`;
